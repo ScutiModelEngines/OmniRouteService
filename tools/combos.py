@@ -4,7 +4,8 @@ pull   reads every model from /v1/models and writes _omniroute_models.csv with a
 test   sends a tiny request to every chat-combo model and writes _omniroute_tests.csv (`test 20` tries 20).
 push   creates or updates one combo per name in the `combo` column (row order = fallback order).
        When a test log exists, chat combos keep only the models whose result is ok.
-weekly pull, test, push. pull rewrites the CSV, so hand edits to it are lost.
+score  scores each source from the test log into _omniroute_sources.csv; a full `test` runs it itself.
+weekly pull, test (with score), push. pull rewrites the CSV, so hand edits to it are lost.
 check  runs the offline self-check.
 
 Credentials: OMNIROUTE_API_KEY in the environment or in .env.client (not .env, which Docker passes
@@ -19,18 +20,22 @@ import os
 import re
 import sys
 import time
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import model_test
+import sources
 import tiers
 
 URL = os.environ.get("OMNIROUTE_URL", "http://scutiserver1.local:29651").rstrip("/")
 HERE = Path(__file__).resolve().parent.parent
 CSV_PATH = HERE / "_omniroute_models.csv"
 TEST_PATH = HERE / "_omniroute_tests.csv"
+SOURCES_PATH = HERE / "_omniroute_sources.csv"
 CHAT_COMBOS = {"light", "standard", "heavy", "extreme"}
 PREFIX = "combo/"  # saved combo names are PREFIX + the short name used in the CSV
 STRATEGY = "round-robin"
@@ -164,6 +169,10 @@ def read_csv(path: Path) -> list[dict]:
 def test(limit: str = "") -> None:
     """Test the models that sit in a chat combo."""
     models = [r["id"] for r in read_csv(CSV_PATH) if r["combo"].strip() in CHAT_COMBOS]
+    skip = sources.not_due(source_state(), date.today())
+    models = [m for m in models if sources.source_of(m) not in skip]
+    if skip:
+        print(f"not testing {len(skip)} disabled sources until their monthly check")
     if limit:
         models = models[:int(limit)]
     key = token()
@@ -171,14 +180,54 @@ def test(limit: str = "") -> None:
     print(f"testing {len(models)} models, this can take hours for the full list")
     counts = asyncio.run(model_test.run(URL, key, models, TEST_PATH))
     print(dict(counts), "| log:", TEST_PATH)
+    if not limit:  # a trial run is too small to judge a source
+        score()
 
 
-def working_only(rows: list[dict], results: list[dict]) -> list[dict]:
+def source_state() -> list[dict]:
+    return read_csv(SOURCES_PATH) if SOURCES_PATH.exists() else []
+
+
+def usage(key: str) -> dict[str, int]:
+    """Successful combo requests per source in the last 7 days. The model test does not use combos."""
+    owners = {m["id"].split("/")[0]: m.get("owned_by") for m in call("GET", "/v1/models", key)["data"]}
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    # shortcut: reads at most 10000 log rows and only what the server still keeps; use a stored
+    # per-week total if combo traffic grows past that.
+    logs = call("GET", "/api/usage/call-logs?combo=1&limit=10000", key)
+    counts = Counter(r["provider"] for r in logs if r["status"] == 200 and r["timestamp"] >= since)
+    return {alias: counts[owner] for alias, owner in owners.items()}
+
+
+def score() -> None:
+    results = read_csv(TEST_PATH)
+    key = token()
+    try:
+        uses = usage(key)
+    except (OSError, RuntimeError, KeyError, TypeError) as error:
+        print(f"warning: no usage data, scoring without the bonus ({error})")
+        uses = {}
+    before = source_state()
+    after = sources.update(before, results, uses)
+    with SOURCES_PATH.open("w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.DictWriter(file, sources.FIELDS)
+        writer.writeheader()
+        writer.writerows(after)
+    was_off, off = sources.disabled(before), sources.disabled(after)
+    for r in after:
+        if str(r["warnings"]) != "0" and r["source"] not in off:
+            print(f"warning: {r['source']} scored {r['score']}")
+    print("newly disabled:", sorted(off - was_off) or "none", "| enabled again:", sorted(was_off - off) or "none")
+    print(f"{len(off)} of {len(after)} sources disabled | {SOURCES_PATH}")
+
+
+def working_only(rows: list[dict], results: list[dict], off: set[str] = frozenset()) -> list[dict]:
     """Drop chat-combo rows that did not test ok, then put the smartest and fastest first.
 
     Other combos are not tested, so their rows stay in file order.
     """
-    seconds = {r["id"]: float(r["seconds"]) for r in results if r["status"] == "ok"}
+    seconds = {r["id"]: float(r["seconds"]) for r in results
+               if r["status"] == "ok" and sources.source_of(r["id"]) not in off}
     kept = [r for r in rows if r["combo"].strip() not in CHAT_COMBOS or r["id"] in seconds]
     return sorted(kept, key=lambda r: (-int(r["score"]), seconds[r["id"]]) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
@@ -186,9 +235,9 @@ def working_only(rows: list[dict], results: list[dict]) -> list[dict]:
 def push() -> None:
     rows = read_csv(CSV_PATH)
     if TEST_PATH.exists():
-        kept = working_only(rows, read_csv(TEST_PATH))
+        kept = working_only(rows, read_csv(TEST_PATH), sources.disabled(source_state()))
         tested = time.strftime("%Y-%m-%d %H:%M", time.localtime(TEST_PATH.stat().st_mtime))
-        print(f"test log from {tested}: {len(rows) - len(kept)} chat models left out (failed or not tested)")
+        print(f"test log from {tested}: {len(rows) - len(kept)} chat models left out (failed, not tested or disabled source)")
         rows = kept
     else:
         print("no test log, pushing the CSV unfiltered")
@@ -224,6 +273,18 @@ def weekly() -> None:
 
 
 def check() -> None:
+    def log(day: str, *statuses: str) -> list[dict]:
+        return [{"id": f"{s}/m", "status": v, "tested_at": day} for s, v in zip(("good", "bad"), statuses)]
+    one = sources.update([], log("2026-01-05", "ok", "timeout"), {})
+    assert sources.disabled(sources.update(one, log("2026-01-06", "ok", "timeout"), {})) == set()  # same week, one warning
+    two = sources.update(one, log("2026-01-12", "ok", "timeout"), {})
+    assert sources.disabled(one) == set() and sources.disabled(two) == {"bad"}
+    assert sources.not_due(two, date(2026, 1, 19)) == {"bad"} and not sources.not_due(two, date(2026, 2, 9))
+    assert sources.disabled(sources.update(two, log("2026-02-09", "ok", "ok"), {})) == set()
+    used = sources.update([], log("2026-01-05", "ok", "timeout"), {"bad": 5})
+    assert {r["source"]: r["score"] for r in used} == {"good": 100, "bad": 10}
+    cold = [{"id": f"cold/{i}", "status": "bad_request", "tested_at": "2026-01-05", "detail": "(reset after 23h)"} for i in (1, 2)]
+    assert [r["source"] for r in sources.update([], log("2026-01-05", "ok") + cold, {})] == ["good"]
     rows = [{"id": i, "combo": c, "score": s} for i, c, s in
             [("slow", "light", "40"), ("dead", "light", "50"), ("fast", "light", "40"), ("best", "light", "45"), ("img", "image", "30")]]
     log = [{"id": "slow", "status": "ok", "seconds": "9.0"}, {"id": "dead", "status": "timeout", "seconds": "45.0"},
@@ -252,10 +313,10 @@ def check() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"pull": pull, "test": test, "push": push, "weekly": weekly, "check": check}
+    commands = {"pull": pull, "test": test, "score": score, "push": push, "weekly": weekly, "check": check}
     command = commands.get(sys.argv[1] if len(sys.argv) > 1 else "")
     if command is None:
-        sys.exit("usage: combos.py pull|test [N]|push|weekly|check")
+        sys.exit("usage: combos.py pull|test [N]|score|push|weekly|check")
     try:
         command(*sys.argv[2:3])
     except (OSError, RuntimeError, ValueError, KeyError) as error:

@@ -8,6 +8,7 @@ if /i "%~1"=="pull" goto pull
 if /i "%~1"=="push" goto push
 if /i "%~1"=="test" goto test
 if /i "%~1"=="weekly" goto weekly
+if /i "%~1"=="score" goto score
 
 :menu
 echo.
@@ -18,10 +19,12 @@ echo   2  Pull models to _omniroute_models.csv
 echo   3  Push combos from _omniroute_models.csv
 echo   4  Test chat models to _omniroute_tests.csv
 echo   5  Weekly: pull, test, push working models
+echo   6  Score sources from the last test log
 echo   Q  Quit
 echo.
-choice /c 12345Q /n /m "What do you want to do? "
-if errorlevel 6 exit /b 0
+choice /c 123456Q /n /m "What do you want to do? "
+if errorlevel 7 exit /b 0
+if errorlevel 6 goto score
 if errorlevel 5 goto weekly
 if errorlevel 4 goto test
 if errorlevel 3 goto push
@@ -49,6 +52,11 @@ exit /b %errorlevel%
 
 :weekly
 uv run --no-project tools\combos.py weekly
+pause
+exit /b %errorlevel%
+
+:score
+uv run --no-project tools\combos.py score
 pause
 exit /b %errorlevel%
 
