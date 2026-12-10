@@ -2,6 +2,23 @@
 
 OmniRoute is a self-hosted router that puts many LLM providers behind one OpenAI-compatible endpoint. The dashboard and API share LAN port `29651`. [Upstream OmniRoute](https://github.com/diegosouzapw/OmniRoute)
 
+## Build model combos
+
+Combos `combo/light`, `combo/standard`, `combo/heavy`, `combo/extreme`, `combo/video`, `combo/embeddings`, `combo/rerank`, `combo/image`, `combo/transcription`, `combo/speech` and `combo/music` (strategy `priority` for the chat combos `light` to `extreme`, `round-robin` for the rest) are built from the live model list.
+
+1. In the dashboard create an API key with the `manage` scope, and save it as `OMNIROUTE_API_KEY=...` in `.env.client` (this file is not passed into the container, unlike `.env`).
+2. Run `run.bat` and choose **2**. It writes `_omniroute_models.csv`, one row per model, with a proposed `combo`. Chat models are tiered by name and size; a blank `combo` means no combo.
+3. Edit the file. Row order inside a combo is the order of the list (best first); the `combo` column holds the short name, and the `combo/` prefix is added on push. Fix blank audio rows, which the script could not tell apart.
+4. Choose **3** to review and create or update the combos.
+
+### Keep only working models
+
+Run `run.bat` and choose **5** (or `run.bat weekly`): it pulls the list, tests each chat-combo model, then asks before it pushes only the models that answered. Choose **4** to test only. `_omniroute_tests.csv` holds one row per model: `ok`, `auth`, `no_credit`, `not_found`, `rate_limit`, `timeout`, `server_error`, `connection`, `bad_request`, `bad_response`, `empty` or `error`.
+
+Working chat models are pushed highest score first, then fastest. This replaces the row order of the CSV for those combos.
+
+The test sends real requests, so it uses provider quota. Pull rewrites `_omniroute_models.csv`, so the weekly run drops hand edits. Image, audio, video, embedding and rerank combos are not tested.
+
 ## Deploy
 
 From Windows, run `run.bat` and choose **1 Deploy**, or run `run.bat deploy`. This copies the folder to `lex@scutiserver1.local:/media/ZimaOS-HD/Apps/ModelEngines/` for manual startup on the server. Deploy only from a folder with no local `.env` or `data/`, or it overwrites the server's copies.

@@ -1,2 +1,5 @@
 .env
 data/
+.env.client
+_omniroute_*.csv
+__pycache__/
