@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 FIELDS = ["id", "status", "http", "seconds", "detail", "tested_at"]
-TOTAL, PER_PROVIDER, TIMEOUT = 12, 2, 45
+TOTAL, PER_PROVIDER, TIMEOUT = 32, 4, 45  # raise for speed; too high makes false rate_limit results
 HTTP_STATUS = {401: "auth", 403: "auth", 402: "no_credit", 404: "not_found", 408: "timeout", 429: "rate_limit"}
 RETRY = {"rate_limit", "timeout", "server_error", "connection"}
 
@@ -65,13 +65,16 @@ async def run(url: str, key: str, models: list[str], out: Path, send=probe) -> C
     counts: Counter = Counter()
 
     with ThreadPoolExecutor(TOTAL) as pool, out.open("w", newline="", encoding="utf-8-sig") as file:
-        async def one(model: str) -> dict:
+        async def attempt(model: str) -> dict:
             async with providers[model.split("/")[0]], total:
-                result = await loop.run_in_executor(pool, send, url, key, model)
-                if result["status"] in RETRY:
-                    await asyncio.sleep(5)
-                    result = await loop.run_in_executor(pool, send, url, key, model)
-                return result
+                return await loop.run_in_executor(pool, send, url, key, model)
+
+        async def one(model: str) -> dict:
+            result = await attempt(model)
+            if result["status"] in RETRY:
+                await asyncio.sleep(5)  # holds no slot, so other models keep running
+                result = await attempt(model)
+            return result
 
         writer = csv.DictWriter(file, FIELDS)
         writer.writeheader()
