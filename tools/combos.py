@@ -1,9 +1,10 @@
 """Build OmniRoute combos from the live model list: `pull`, edit the CSV, `push`.
 
 pull   reads every model from /v1/models and writes _omniroute_models.csv with a proposed combo per row.
-test   sends a tiny request to every chat-combo model and writes _omniroute_tests.csv (`test 20` tries 20).
+test   sends a tiny request to every model in a combo and writes _omniroute_tests.csv (`test 20` tries 20).
 push   creates or updates one combo per name in the `combo` column (row order = fallback order).
-       When a test log exists, chat combos keep only the models whose result is ok.
+       When a test log exists, chat combos keep only the models whose result is ok,
+       and other combos lose the models that tested dead.
 score  scores each source from the test log into _omniroute_sources.csv; a full `test` runs it itself.
 weekly pull, test (with score), push. pull rewrites the CSV, so hand edits to it are lost.
 check  runs the offline self-check.
@@ -167,10 +168,10 @@ def read_csv(path: Path) -> list[dict]:
 
 
 def test(limit: str = "") -> None:
-    """Test the models that sit in a chat combo."""
-    models = [r["id"] for r in read_csv(CSV_PATH) if r["combo"].strip() in CHAT_COMBOS]
+    """Test the models that sit in a combo."""
+    combo_of = {r["id"]: r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()}
     skip = sources.not_due(source_state(), date.today())
-    models = [m for m in models if sources.source_of(m) not in skip]
+    models = [m for m, c in combo_of.items() if c not in CHAT_COMBOS or sources.source_of(m) not in skip]
     if skip:
         print(f"not testing {len(skip)} disabled sources until their monthly check")
     if limit:
@@ -178,7 +179,8 @@ def test(limit: str = "") -> None:
     key = token()
     all_combos(key)  # fail early on a wrong key or a server that is down
     print(f"testing {len(models)} models, this can take hours for the full list")
-    counts = asyncio.run(model_test.run(URL, key, models, TEST_PATH))
+    send = lambda url, key, model: model_test.probe(url, key, model, combo_of[model])
+    counts = asyncio.run(model_test.run(URL, key, models, TEST_PATH, send))
     print(dict(counts), "| log:", TEST_PATH)
     if not limit:  # a trial run is too small to judge a source
         score()
@@ -200,7 +202,8 @@ def usage(key: str) -> dict[str, int]:
 
 
 def score() -> None:
-    results = read_csv(TEST_PATH)
+    # Only chat results judge a source; a log without the combo column is all chat.
+    results = [r for r in read_csv(TEST_PATH) if r.get("combo", "light") in CHAT_COMBOS]
     key = token()
     try:
         uses = usage(key)
@@ -224,11 +227,12 @@ def score() -> None:
 def working_only(rows: list[dict], results: list[dict], off: set[str] = frozenset()) -> list[dict]:
     """Drop chat-combo rows that did not test ok, then put the smartest and fastest first.
 
-    Other combos are not tested, so their rows stay in file order.
+    Other combos only lose rows that tested dead, and stay in file order.
     """
+    dead = {r["id"] for r in results if r["status"] in model_test.DEAD}
     seconds = {r["id"]: float(r["seconds"]) for r in results
                if r["status"] == "ok" and sources.source_of(r["id"]) not in off}
-    kept = [r for r in rows if r["combo"].strip() not in CHAT_COMBOS or r["id"] in seconds]
+    kept = [r for r in rows if (r["id"] in seconds if r["combo"].strip() in CHAT_COMBOS else r["id"] not in dead)]
     return sorted(kept, key=lambda r: (-int(r["score"]), seconds[r["id"]]) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
 
@@ -237,12 +241,12 @@ def push() -> None:
     if TEST_PATH.exists():
         kept = working_only(rows, read_csv(TEST_PATH), sources.disabled(source_state()))
         tested = time.strftime("%Y-%m-%d %H:%M", time.localtime(TEST_PATH.stat().st_mtime))
-        print(f"test log from {tested}: {len(rows) - len(kept)} chat models left out (failed, not tested or disabled source)")
+        print(f"test log from {tested}: {len(rows) - len(kept)} models left out (failed, dead or disabled source)")
         rows = kept
     else:
         print("no test log, pushing the CSV unfiltered")
     groups = plan(rows)
-    for name in sorted(CHAT_COMBOS - groups.keys()):
+    for name in sorted({r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()} - groups.keys()):
         print(f"warning: no working model for {PREFIX}{name}; the server keeps its old list")
     key = token()
     existing = {c["name"]: c["id"] for c in all_combos(key)}
@@ -291,6 +295,8 @@ def check() -> None:
            {"id": "fast", "status": "ok", "seconds": "1.0"}, {"id": "best", "status": "ok", "seconds": "5.0"}]
     assert [r["id"] for r in working_only(rows, log) if r["combo"] == "light"] == ["best", "fast", "slow"]
     assert [r["id"] for r in working_only(rows, log) if r["combo"] == "image"] == ["img"]
+    assert not [r for r in working_only(rows, [*log, {"id": "img", "status": "invalid"}]) if r["combo"] == "image"]
+    assert model_test.payload("a/b", "rerank")[0] == "/v1/rerank" and b"RIFF" in model_test.payload("a/b", "transcription")[1]
     assert model_test.verdict({"choices": [{"message": {"content": "OK"}}]})[0] == "ok"
     assert model_test.verdict({"choices": []})[0] == "empty"
     assert model_test.verdict({"error": {"message": "x"}})[0] == "error"

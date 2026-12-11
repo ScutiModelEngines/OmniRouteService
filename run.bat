@@ -17,7 +17,7 @@ echo.
 echo   1  Deploy ^(copy this folder to the server, starts nothing^)
 echo   2  Pull models to _omniroute_models.csv
 echo   3  Push combos from _omniroute_models.csv
-echo   4  Test chat models to _omniroute_tests.csv
+echo   4  Test combo models to _omniroute_tests.csv
 echo   5  Weekly: pull, test, push working models
 echo   6  Score sources from the last test log
 echo   Q  Quit

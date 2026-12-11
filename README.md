@@ -13,11 +13,11 @@ Combos `combo/light`, `combo/standard`, `combo/heavy`, `combo/extreme`, `combo/v
 
 ### Keep only working models
 
-Run `run.bat` and choose **5** (or `run.bat weekly`): it pulls the list, tests each chat-combo model, then asks before it pushes only the models that answered. Choose **4** to test only. `_omniroute_tests.csv` holds one row per model: `ok`, `auth`, `no_credit`, `not_found`, `rate_limit`, `timeout`, `server_error`, `connection`, `bad_request`, `bad_response`, `empty` or `error`.
+Run `run.bat` and choose **5** (or `run.bat weekly`): it pulls the list, tests each combo model, then asks before it pushes only the models that answered. Choose **4** to test only. `_omniroute_tests.csv` holds one row per model: `ok`, `auth`, `no_credit`, `not_found`, `rate_limit`, `timeout`, `server_error`, `connection`, `bad_request`, `bad_response`, `empty` or `error`.
 
 Working chat models are pushed highest score first, then fastest. This replaces the row order of the CSV for those combos.
 
-The test sends real requests, so it uses provider quota. Pull rewrites `_omniroute_models.csv`, so the weekly run drops hand edits. Image, audio, video, embedding and rerank combos are not tested.
+The test sends real requests, so it uses provider quota. Pull rewrites `_omniroute_models.csv`, so the weekly run drops hand edits. Embedding, rerank, speech and transcription models also get a real request. Image, video and music generation costs money, so those only get a request without a prompt, which finds models the server rejects as invalid and nothing else. Outside the chat combos a model is removed only when it is clearly dead (`not_found`, `invalid`, `auth`, `no_credit`, `server_error`, `connection`).
 
 ### Source reliability
 
