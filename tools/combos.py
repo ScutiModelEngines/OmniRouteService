@@ -28,6 +28,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import free
 import model_test
 import sources
 import tiers
@@ -38,6 +39,13 @@ CSV_PATH = HERE / "_omniroute_models.csv"
 TEST_PATH = HERE / "_omniroute_tests.csv"
 SOURCES_PATH = HERE / "_omniroute_sources.csv"
 CHAT_COMBOS = {"light", "standard", "heavy", "extreme"}
+# Model id prefix -> public API of that provider, for the free check.
+PRICE_URLS = {"naga": "https://api.naga.ac/v1", "naga-ac": "https://api.naga.ac/v1", "naga-ai": "https://api.naga.ac/v1",
+              "llmgateway": "https://api.llmgateway.io/v1", "fastrouter": "https://api.fastrouter.ai/api/v1",
+              "meganova-ai": "https://api.meganova.ai/v1", "ofoxai": "https://api.ofox.ai/v1",
+              "routeway": "https://api.routeway.ai/v1", "runcrate": "https://api.runcrate.ai/v1",
+              "novita": "https://api.novita.ai/openai", "inet": "https://api.inference.net/v1",
+              "mnn-ai": "https://api.mnnai.ru/v1", "openrouter": "https://openrouter.ai/api/v1"}
 PREFIX = "combo/"  # saved combo names are PREFIX + the short name used in the CSV
 STRATEGY = "round-robin"
 CHAT_STRATEGY = "priority"  # best model first, the next one only when it fails
@@ -182,6 +190,13 @@ def test(limit: str = "") -> None:
     send = lambda url, key, model: model_test.probe(url, key, model, combo_of[model])
     counts = asyncio.run(model_test.run(URL, key, models, TEST_PATH, send))
     print(dict(counts), "| log:", TEST_PATH)
+    lists = free.price_lists(sorted(set(PRICE_URLS.values())))
+
+    def judge(row: dict) -> str:
+        prefix, _, name = row["id"].partition("/")
+        return free.verdict(row["id"], row["status"], lists.get(PRICE_URLS.get(prefix), {}).get(name, ""))
+
+    print("free:", free.annotate(TEST_PATH, judge))
     if not limit:  # a trial run is too small to judge a source
         score()
 
@@ -229,9 +244,9 @@ def working_only(rows: list[dict], results: list[dict], off: set[str] = frozense
 
     Other combos only lose rows that tested dead, and stay in file order.
     """
-    dead = {r["id"] for r in results if r["status"] in model_test.DEAD}
+    dead = {r["id"] for r in results if r["status"] in model_test.DEAD or r.get("free") == "no"}
     seconds = {r["id"]: float(r["seconds"]) for r in results
-               if r["status"] == "ok" and sources.source_of(r["id"]) not in off}
+               if r["status"] == "ok" and r.get("free") != "no" and sources.source_of(r["id"]) not in off}
     kept = [r for r in rows if (r["id"] in seconds if r["combo"].strip() in CHAT_COMBOS else r["id"] not in dead)]
     return sorted(kept, key=lambda r: (-int(r["score"]), seconds[r["id"]]) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
@@ -277,6 +292,7 @@ def weekly() -> None:
 
 
 def check() -> None:
+    free.check()
     def log(day: str, *statuses: str) -> list[dict]:
         return [{"id": f"{s}/m", "status": v, "tested_at": day} for s, v in zip(("good", "bad"), statuses)]
     one = sources.update([], log("2026-01-05", "ok", "timeout"), {})

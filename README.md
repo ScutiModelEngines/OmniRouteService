@@ -23,6 +23,10 @@ The test sends real requests, so it uses provider quota. Pull rewrites `_omnirou
 
 A source is the provider prefix of a model id (`naga`, `electronhub`). Each full test scores every source into `_omniroute_sources.csv`: the percent of its models that answered (`rate_limit` and server cooldown results, "reset after", do not count; a source with mostly cooldown results is not scored that week), plus up to 10 points for use through combos in the last 7 days. A score under 20 is a failing week and gives a warning. Two failing weeks in a row disable the source: its models leave the chat combos and are tested only every 28 days. One passing test enables it again. `run.bat score` (menu **6**) scores the last test log again; scoring the same log twice changes nothing. The limits are at the top of `tools/sources.py`.
 
+### Free models
+
+After a test, the `free` column of `_omniroute_tests.csv` says `yes` (the provider publishes a price of zero), `likely` ("free" in the name), `no` (it has a price, or the test was refused for lack of credit) or `unknown`. Push leaves out every `no`. A `yes` or an `ok` means free now, not forever.
+
 ## Deploy
 
 From Windows, run `run.bat` and choose **1 Deploy**, or run `run.bat deploy`. This copies the folder to `lex@scutiserver1.local:/media/ZimaOS-HD/Apps/ModelEngines/` for manual startup on the server. Deploy only from a folder with no local `.env` or `data/`, or it overwrites the server's copies.

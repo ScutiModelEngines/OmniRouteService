@@ -10,6 +10,7 @@ import asyncio
 import csv
 import io
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -27,6 +28,9 @@ DEAD = {"not_found", "invalid", "auth", "no_credit", "server_error", "connection
 # Server replies that mean it can never serve this model on this endpoint.
 UNSUPPORTED = ("Use format: provider/model", "Unknown embedding provider", "Model not supported by provider")
 RETRY = {"rate_limit", "timeout", "server_error", "connection"}
+
+
+CREDIT = re.compile(r"credit|balance|payment required|insufficient[ _](funds|quota)|top ?up", re.I)
 
 
 def verdict(body: dict) -> tuple[str, str]:
@@ -78,7 +82,16 @@ def probe(url: str, key: str, model: str, combo: str = "light") -> dict:
             status, detail = ("ok", "") if combo in PATHS else verdict(json.load(response))
     except urllib.error.HTTPError as error:
         code, detail = error.code, error.read(500).decode(errors="replace")
+        trail = (error.headers or {}).get("X-Fallback-Trail", "")  # FreeLLMAPI names the upstream failure here
+        detail = f"[{trail}] {detail}" if trail else detail
         status = HTTP_STATUS.get(code, "server_error" if code >= 500 else "bad_request")
+        for word in ("auth", "rate_limit", "timeout"):
+            if f"={word}" in trail:
+                status = word
+        if "rate-limited or on cooldown" in detail:  # not tried at all, so it says nothing about the model
+            status = "rate_limit"
+        if CREDIT.search(detail) and status != "rate_limit":
+            status = "no_credit"
         if code == 400 and "not available in the active live catalog" in detail:
             status = "not_found"
         if code == 400 and any(text in detail for text in UNSUPPORTED):
@@ -94,7 +107,7 @@ def probe(url: str, key: str, model: str, combo: str = "light") -> dict:
             "detail": " ".join(detail.split())[:200], "tested_at": datetime.now().isoformat(timespec="seconds")}
 
 
-async def run(url: str, key: str, models: list[str], out: Path, send=probe) -> Counter:
+async def run(url: str, key: str, models: list[str], out: Path, send=probe, group=lambda m: m.split("/")[0]) -> Counter:
     """Test every model, append each result to `out`, return the count per status."""
     loop = asyncio.get_running_loop()
     total = asyncio.Semaphore(TOTAL)
@@ -103,7 +116,7 @@ async def run(url: str, key: str, models: list[str], out: Path, send=probe) -> C
 
     with ThreadPoolExecutor(TOTAL) as pool, out.open("w", newline="", encoding="utf-8-sig") as file:
         async def attempt(model: str) -> dict:
-            async with providers[model.split("/")[0]], total:
+            async with providers[group(model)], total:
                 return await loop.run_in_executor(pool, send, url, key, model)
 
         async def one(model: str) -> dict:
