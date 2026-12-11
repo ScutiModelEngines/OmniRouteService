@@ -302,6 +302,7 @@ def check() -> None:
     assert model_test.verdict({"error": {"message": "x"}})[0] == "error"
     assert chat_combo(98) == "extreme" and chat_combo(80) == "heavy" and chat_combo(60) == "standard"
     assert chat_combo(40) == "light" and chat_combo(22) == ""
+    assert classify("chat", "typhoon/typhoon-ocr-v1.5")[0] == ""
     assert audio_combo("openai/whisper-large-v3") == "transcription"
     assert audio_combo("elevenlabs/eleven-multilingual-tts") == "speech" and audio_combo("x/foo") == ""
     assert classify("chat", "naga-ac/rundiffusion/juggernaut-flux-lightning")[0] == "image"

@@ -3,7 +3,7 @@ import re
 
 # (regex on lowercase modelId, intelligence score 0-100, higher = smarter). First match wins.
 RULES = r"""
-guard|safeguard|safety|moderation|content-safety|topic-control|prompt-guard|riva-translate|nemotron-parse|ising-calibration|hunyuan-ocr => 22
+guard|safeguard|safety|moderation|content-safety|topic-control|prompt-guard|riva-translate|nemotron-parse|ising-calibration|\bocr\b => 22
 robotics => 40
 pythia-70m|cerebras-gpt-111m => 2
 qwen3\.5-0\.8b => 12
