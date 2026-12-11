@@ -27,6 +27,8 @@ A source is the provider prefix of a model id (`naga`, `electronhub`). Each full
 
 After a test, the `free` column of `_omniroute_tests.csv` says `yes` (the provider publishes a price of zero), `likely` ("free" in the name), `no` (it has a price, or the test was refused for lack of credit) or `unknown`. Push leaves out every `no`. A `yes` or an `ok` means free now, not forever.
 
+`combo/embeddings` keeps only models whose vectors have `EMBED_DIM` numbers (top of `tools/combos.py`, 1024) and uses `priority`, so one model serves unless it fails. Vectors from different models are not comparable even at the same size: for a stored search index, call one model directly.
+
 ## Deploy
 
 From Windows, run `run.bat` and choose **1 Deploy**, or run `run.bat deploy`. This copies the folder to `lex@scutiserver1.local:/media/ZimaOS-HD/Apps/ModelEngines/` for manual startup on the server. Deploy only from a folder with no local `.env` or `data/`, or it overwrites the server's copies.

@@ -46,6 +46,8 @@ PRICE_URLS = {"naga": "https://api.naga.ac/v1", "naga-ac": "https://api.naga.ac/
               "routeway": "https://api.routeway.ai/v1", "runcrate": "https://api.runcrate.ai/v1",
               "novita": "https://api.novita.ai/openai", "inet": "https://api.inference.net/v1",
               "mnn-ai": "https://api.mnnai.ru/v1", "openrouter": "https://openrouter.ai/api/v1"}
+# One vector size for combo/embeddings. Changing it means re-indexing whatever stored the old vectors.
+EMBED_DIM = 1024
 PREFIX = "combo/"  # saved combo names are PREFIX + the short name used in the CSV
 STRATEGY = "round-robin"
 CHAT_STRATEGY = "priority"  # best model first, the next one only when it fails
@@ -248,6 +250,9 @@ def working_only(rows: list[dict], results: list[dict], off: set[str] = frozense
     seconds = {r["id"]: float(r["seconds"]) for r in results
                if r["status"] == "ok" and r.get("free") != "no" and sources.source_of(r["id"]) not in off}
     kept = [r for r in rows if (r["id"] in seconds if r["combo"].strip() in CHAT_COMBOS else r["id"] not in dead)]
+    sizes = {r["id"]: r["detail"] for r in results if str(r.get("detail", "")).startswith("dim=")}
+    if sizes:  # a log from before sizes were recorded filters nothing here
+        kept = [r for r in kept if r["combo"].strip() != "embeddings" or sizes.get(r["id"]) == f"dim={EMBED_DIM}"]
     return sorted(kept, key=lambda r: (-int(r["score"]), seconds[r["id"]]) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
 
@@ -265,6 +270,10 @@ def push() -> None:
         print(f"warning: no working model for {PREFIX}{name}; the server keeps its old list")
     key = token()
     existing = {c["name"]: c["id"] for c in all_combos(key)}
+    if "embeddings" in groups:
+        # The server judges by the size in its catalog, which can differ from what the model returns.
+        listed = {m["id"]: m.get("dimensions") for m in call("GET", "/v1/models?kind=embedding", key)["data"]}
+        groups["embeddings"] = [m for m in groups["embeddings"] if listed.get(m) in (None, EMBED_DIM)]
     for name in COMBOS:
         if name in groups:
             print(f"{PREFIX}{name}: {len(groups[name])} models, {'update' if PREFIX + name in existing else 'create'}")
@@ -273,7 +282,7 @@ def push() -> None:
         return
     for name, models in groups.items():
         full = PREFIX + name
-        body = {"name": full, "models": models, "strategy": CHAT_STRATEGY if name in CHAT_COMBOS else STRATEGY}
+        body = {"name": full, "models": models, "strategy": CHAT_STRATEGY if name in CHAT_COMBOS | {"embeddings"} else STRATEGY}
         try:
             if full in existing:
                 call("PUT", f"/api/combos/{existing[full]}", key, body)
@@ -293,6 +302,10 @@ def weekly() -> None:
 
 def check() -> None:
     free.check()
+    vectors = [{"id": i, "combo": "embeddings", "score": "0"} for i in ("same", "other")]
+    sized = [{"id": "same", "status": "ok", "seconds": "1", "detail": f"dim={EMBED_DIM}"},
+             {"id": "other", "status": "ok", "seconds": "1", "detail": "dim=7"}]
+    assert [r["id"] for r in working_only(vectors, sized)] == ["same"]
     def log(day: str, *statuses: str) -> list[dict]:
         return [{"id": f"{s}/m", "status": v, "tested_at": day} for s, v in zip(("good", "bad"), statuses)]
     one = sources.update([], log("2026-01-05", "ok", "timeout"), {})

@@ -79,7 +79,10 @@ def probe(url: str, key: str, model: str, combo: str = "light") -> dict:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             code = response.status
-            status, detail = ("ok", "") if combo in PATHS else verdict(json.load(response))
+            if combo == "embeddings":  # the vector size is logged: a combo cannot mix sizes
+                status, detail = "ok", f"dim={len(json.load(response)['data'][0]['embedding'])}"
+            else:
+                status, detail = ("ok", "") if combo in PATHS else verdict(json.load(response))
     except urllib.error.HTTPError as error:
         code, detail = error.code, error.read(500).decode(errors="replace")
         trail = (error.headers or {}).get("X-Fallback-Trail", "")  # FreeLLMAPI names the upstream failure here
@@ -101,7 +104,7 @@ def probe(url: str, key: str, model: str, combo: str = "light") -> dict:
     except OSError as error:
         reason = getattr(error, "reason", error)
         status, detail = "timeout" if isinstance(reason, TimeoutError) else "connection", str(reason)
-    except (ValueError, AttributeError, KeyError) as error:
+    except (ValueError, AttributeError, KeyError, IndexError, TypeError) as error:
         status, detail = "bad_response", str(error)
     return {"id": model, "combo": combo, "status": status, "http": code, "seconds": round(time.monotonic() - start, 1),
             "detail": " ".join(detail.split())[:200], "tested_at": datetime.now().isoformat(timespec="seconds")}
