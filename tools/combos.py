@@ -242,32 +242,45 @@ def score() -> None:
     print(f"{len(off)} of {len(after)} sources disabled | {SOURCES_PATH}")
 
 
-def working_only(rows: list[dict], results: list[dict], off: set[str] = frozenset()) -> list[dict]:
+def working_only(rows: list[dict], results: list[dict], off: set[str] = frozenset(),
+                 current: dict[str, set[str]] = {}) -> list[dict]:
     """Drop chat-combo rows that did not test ok, then put the smartest and fastest first.
 
+    A model already in a chat combo (`current`) stays unless it is dead or paid: a rate limit or timeout can pass.
     Other combos only lose rows that tested dead, and stay in file order.
     """
     dead = {r["id"] for r in results if r["status"] in model_test.DEAD or r.get("free") == "no"}
     no_tools = {r["id"] for r in results if r.get("tools") == "no"}
     # A model that answered without calling the test tool leaves its tier for combo/chats. The tiers keep only
     # models that did call it, unless the log has no tool data at all (a log from before the tool test).
-    rows = [{**r, "combo": "chats"} if r["combo"].strip() in CHAT_COMBOS and r["id"] in no_tools else r for r in rows]
+    answered = {r["id"] for r in results if r["status"] == "ok"}
+    held = {m for members in current.values() for m in members
+            if m not in answered and m not in dead and sources.source_of(m) not in off}
+    stay_chats = held & current.get("chats", set())
+    rows = [{**r, "combo": "chats"} if r["combo"].strip() in CHAT_COMBOS and r["id"] in no_tools | stay_chats else r
+            for r in rows]
     tool_models = {r["id"] for r in results if r.get("tools") == "yes"}
     needs_tools = bool(tool_models or no_tools)
     seconds = {r["id"]: float(r["seconds"]) for r in results
                if r["status"] == "ok" and r.get("free") != "no" and sources.source_of(r["id"]) not in off}
-    kept = [r for r in rows if (r["id"] in seconds if r["combo"].strip() in CHAT_COMBOS else r["id"] not in dead)]
-    kept = [r for r in kept if r["combo"].strip() in COMBOS[4:] or not needs_tools or r["id"] in tool_models]
+    kept = [r for r in rows
+            if (r["id"] in seconds or r["id"] in held if r["combo"].strip() in CHAT_COMBOS else r["id"] not in dead)]
+    kept = [r for r in kept
+            if r["combo"].strip() in COMBOS[4:] or not needs_tools or r["id"] in tool_models or r["id"] in held]
     sizes = {r["id"]: r["detail"] for r in results if str(r.get("detail", "")).startswith("dim=")}
     if sizes:  # a log from before sizes were recorded filters nothing here
         kept = [r for r in kept if r["combo"].strip() != "embeddings" or sizes.get(r["id"]) == f"dim={EMBED_DIM}"]
-    return sorted(kept, key=lambda r: (-int(r["score"]), seconds[r["id"]]) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
+    return sorted(kept, key=lambda r: (-int(r["score"]), seconds.get(r["id"], float("inf"))) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
 
 def push(ask: bool = True) -> None:
     rows = read_csv(CSV_PATH)
+    key = token()
+    saved = all_combos(key)
     if TEST_PATH.exists():
-        kept = working_only(rows, read_csv(TEST_PATH), sources.disabled(source_state()))
+        current = {c["name"].removeprefix(PREFIX): {m if isinstance(m, str) else m["model"] for m in c.get("models", [])}
+                   for c in saved if c["name"].removeprefix(PREFIX) in CHAT_COMBOS}
+        kept = working_only(rows, read_csv(TEST_PATH), sources.disabled(source_state()), current)
         tested = time.strftime("%Y-%m-%d %H:%M", time.localtime(TEST_PATH.stat().st_mtime))
         print(f"test log from {tested}: {len(rows) - len(kept)} models left out (failed, dead or disabled source)")
         rows = kept
@@ -276,8 +289,7 @@ def push(ask: bool = True) -> None:
     groups = plan(rows)
     for name in sorted({r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()} - groups.keys()):
         print(f"warning: no working model for {PREFIX}{name}; the server keeps its old list")
-    key = token()
-    existing = {c["name"]: c["id"] for c in all_combos(key)}
+    existing = {c["name"]: c["id"] for c in saved}
     if "embeddings" in groups:
         # The server judges by the size in its catalog, which can differ from what the model returns.
         listed = {m["id"]: m.get("dimensions") for m in call("GET", "/v1/models?kind=embedding", key)["data"]}
@@ -324,6 +336,14 @@ def check() -> None:
     blind = [{"id": "agent", "status": "ok", "seconds": "1", "tools": ""}]
     assert [r["id"] for r in working_only(pair, blind)] == ["agent"]  # no tool data: tiers stay as they were
     assert model_test.payload("a/b", "heavy", True)[1].count(b"report_ok") == 2
+    log = [{"id": "agent", "status": "ok", "seconds": "1", "tools": "yes"},
+           {"id": "talker", "status": "rate_limit", "seconds": "1", "tools": ""}]
+    assert [r["id"] for r in working_only(pair, log)] == ["agent"]
+    assert [(r["id"], r["combo"]) for r in working_only(pair, log, current={"chats": {"talker"}})] == [
+        ("agent", "heavy"), ("talker", "chats")]
+    assert [r["id"] for r in working_only(pair, log, current={"heavy": {"talker"}})] == ["agent", "talker"]
+    log[1]["status"] = "not_found"
+    assert [r["id"] for r in working_only(pair, log, current={"heavy": {"talker"}})] == ["agent"]
     vectors = [{"id": i, "combo": "embeddings", "score": "0"} for i in ("same", "other")]
     sized = [{"id": "same", "status": "ok", "seconds": "1", "detail": f"dim={EMBED_DIM}"},
              {"id": "other", "status": "ok", "seconds": "1", "detail": "dim=7"}]

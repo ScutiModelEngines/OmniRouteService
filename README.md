@@ -11,7 +11,7 @@ Combos `combo/light`, `combo/standard`, `combo/heavy`, `combo/extreme`, `combo/c
 
 To build the combos by hand instead: `uv run --no-project tools\combos.py pull` writes `_omniroute_models.csv`, one row per model, with a proposed `combo`. Chat models are tiered by name and size; a blank `combo` means no combo. Edit the file (row order inside a combo is the order of the list, the `combo/` prefix is added on push, fix blank audio rows), then `uv run --no-project tools\combos.py push`.
 
-The test also asks each chat model to call a tool (`tools` column of the log). `light`, `standard`, `heavy` and `extreme` then keep only working models that did; a model that answered without calling it, or refuses tools, goes to `combo/chats`, for plain conversation. One reply can be luck either way, so a tool model that skipped the call once lands in `chats` until the next test. A log with no tool data (from before this test) leaves the tiers as they were.
+The test also asks each chat model to call a tool (`tools` column of the log). `light`, `standard`, `heavy` and `extreme` then take only working models that did (a model already in a chat combo stays unless it is dead, paid or from a disabled source, so a rate limit or timeout does not remove it); a model that answered without calling it, or refuses tools, goes to `combo/chats`, for plain conversation. One reply can be luck either way, so a tool model that skipped the call once lands in `chats` until the next test. A log with no tool data (from before this test) leaves the tiers as they were.
 
 ### Weekly benchmark and adjustments
 
