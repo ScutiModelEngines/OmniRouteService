@@ -28,6 +28,8 @@ DEAD = {"not_found", "invalid", "auth", "no_credit", "server_error", "connection
 # Server replies that mean it can never serve this model on this endpoint.
 UNSUPPORTED = ("Use format: provider/model", "Unknown embedding provider", "Model not supported by provider")
 RETRY = {"rate_limit", "timeout", "server_error", "connection"}
+# The router's own limit (not a provider's): the request never reached a model, so wait and send it again.
+LIMITED = re.compile(r"Rate limit exceeded: more than \d+ requests per minute\. Retry in (\d+)")
 
 
 CREDIT = re.compile(r"credit|balance|payment required|insufficient[ _](funds|quota)|top ?up", re.I)
@@ -139,10 +141,19 @@ async def run(url: str, key: str, models: list[str], out: Path, send=probe, grou
     counts: Counter = Counter()
     tools: Counter = Counter()
 
+    resume = 0.0  # loop time before which the router accepts nothing
+
     with ThreadPoolExecutor(TOTAL) as pool, out.open("w", newline="", encoding="utf-8-sig") as file:
         async def attempt(model: str) -> dict:
+            nonlocal resume
             async with providers[group(model)], total:
-                return await loop.run_in_executor(pool, send, url, key, model)
+                while True:
+                    await asyncio.sleep(max(0, resume - loop.time()))
+                    result = await loop.run_in_executor(pool, send, url, key, model)
+                    limited = LIMITED.search(result["detail"])
+                    if not limited:
+                        return result
+                    resume = loop.time() + int(limited[1]) + 1
 
         async def one(model: str) -> dict:
             result = await attempt(model)
