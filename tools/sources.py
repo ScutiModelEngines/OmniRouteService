@@ -1,5 +1,7 @@
 """Score each source (the provider prefix of a model id) from a test log, and disable the unreliable ones.
 
+The same file lives in OmniRouteService and FreeLLMApiService; change both together.
+
 score = percent of models that answered ok, plus up to USAGE_BONUS for how much the source is used.
 A failing week gives a warning; the second failing week in a row disables the source.
 A disabled source is tested again every RETEST_DAYS, and one passing test enables it.
@@ -24,8 +26,12 @@ def not_due(state: list[dict], today: date) -> set[str]:
             if r["status"] == "disabled" and (today - date.fromisoformat(r["last_tested"])).days < RETEST_DAYS}
 
 
-def update(state: list[dict], results: list[dict], uses: dict[str, int]) -> list[dict]:
-    """Return the new state. Scoring the same log twice gives the same state."""
+def update(state: list[dict], results: list[dict], uses: dict[str, int], of=None) -> list[dict]:
+    """Return the new state. Scoring the same log twice gives the same state.
+
+    `of(row)` names the source of a log row; the default is the prefix of its model id.
+    """
+    of = of or (lambda r: source_of(r["id"]))
     if not any(r["status"] == "ok" for r in results):
         raise ValueError("no model answered; the server or key looks broken, so no source was scored")
     day = date.fromisoformat(max(r["tested_at"] for r in results)[:10])
@@ -33,7 +39,7 @@ def update(state: list[dict], results: list[dict], uses: dict[str, int]) -> list
     grouped: dict[str, list[str]] = {}
     cooled: dict[str, int] = {}
     for r in results:
-        source = source_of(r["id"])
+        source = of(r)
         # The server repeats one stored error ("reset after 23h") for a whole source while it cools down.
         if r["status"] != "ok" and "reset after" in r.get("detail", ""):
             cooled[source] = cooled.get(source, 0) + 1
