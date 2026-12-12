@@ -38,7 +38,7 @@ HERE = Path(__file__).resolve().parent.parent
 CSV_PATH = HERE / "_omniroute_models.csv"
 TEST_PATH = HERE / "_omniroute_tests.csv"
 SOURCES_PATH = HERE / "_omniroute_sources.csv"
-CHAT_COMBOS = {"light", "standard", "heavy", "extreme"}
+CHAT_COMBOS = {"light", "standard", "heavy", "extreme", "chats"}  # chats: models that answered without calling a tool
 # Model id prefix -> public API of that provider, for the free check.
 PRICE_URLS = {"naga": "https://api.naga.ac/v1", "naga-ac": "https://api.naga.ac/v1", "naga-ai": "https://api.naga.ac/v1",
               "llmgateway": "https://api.llmgateway.io/v1", "fastrouter": "https://api.fastrouter.ai/api/v1",
@@ -51,7 +51,7 @@ EMBED_DIM = 1024
 PREFIX = "combo/"  # saved combo names are PREFIX + the short name used in the CSV
 STRATEGY = "round-robin"
 CHAT_STRATEGY = "priority"  # best model first, the next one only when it fails
-COMBOS = ["light", "standard", "heavy", "extreme", "video", "embeddings", "rerank", "image",
+COMBOS = ["light", "standard", "heavy", "extreme", "chats", "video", "embeddings", "rerank", "image",
           "transcription", "speech", "music"]
 KINDS = ["chat", "audio", "embedding", "rerank", "image", "video", "music"]  # moderation gets no combo
 KIND_COMBO = {"embedding": "embeddings", "rerank": "rerank", "image": "image", "video": "video", "music": "music"}
@@ -247,9 +247,16 @@ def working_only(rows: list[dict], results: list[dict], off: set[str] = frozense
     Other combos only lose rows that tested dead, and stay in file order.
     """
     dead = {r["id"] for r in results if r["status"] in model_test.DEAD or r.get("free") == "no"}
+    no_tools = {r["id"] for r in results if r.get("tools") == "no"}
+    # A model that answered without calling the test tool leaves its tier for combo/chats. The tiers keep only
+    # models that did call it, unless the log has no tool data at all (a log from before the tool test).
+    rows = [{**r, "combo": "chats"} if r["combo"].strip() in CHAT_COMBOS and r["id"] in no_tools else r for r in rows]
+    tool_models = {r["id"] for r in results if r.get("tools") == "yes"}
+    needs_tools = bool(tool_models or no_tools)
     seconds = {r["id"]: float(r["seconds"]) for r in results
                if r["status"] == "ok" and r.get("free") != "no" and sources.source_of(r["id"]) not in off}
     kept = [r for r in rows if (r["id"] in seconds if r["combo"].strip() in CHAT_COMBOS else r["id"] not in dead)]
+    kept = [r for r in kept if r["combo"].strip() in COMBOS[4:] or not needs_tools or r["id"] in tool_models]
     sizes = {r["id"]: r["detail"] for r in results if str(r.get("detail", "")).startswith("dim=")}
     if sizes:  # a log from before sizes were recorded filters nothing here
         kept = [r for r in kept if r["combo"].strip() != "embeddings" or sizes.get(r["id"]) == f"dim={EMBED_DIM}"]
@@ -302,6 +309,13 @@ def weekly() -> None:
 
 def check() -> None:
     free.check()
+    pair = [{"id": i, "combo": "heavy", "score": "80"} for i in ("agent", "talker")]
+    log = [{"id": "agent", "status": "ok", "seconds": "1", "tools": "yes"},
+           {"id": "talker", "status": "ok", "seconds": "1", "tools": "no"}]
+    assert [(r["id"], r["combo"]) for r in working_only(pair, log)] == [("agent", "heavy"), ("talker", "chats")]
+    blind = [{"id": "agent", "status": "ok", "seconds": "1", "tools": ""}]
+    assert [r["id"] for r in working_only(pair, blind)] == ["agent"]  # no tool data: tiers stay as they were
+    assert model_test.payload("a/b", "heavy", True)[1].count(b"report_ok") == 2
     vectors = [{"id": i, "combo": "embeddings", "score": "0"} for i in ("same", "other")]
     sized = [{"id": "same", "status": "ok", "seconds": "1", "detail": f"dim={EMBED_DIM}"},
              {"id": "other", "status": "ok", "seconds": "1", "detail": "dim=7"}]

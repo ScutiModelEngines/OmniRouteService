@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-FIELDS = ["id", "combo", "status", "http", "seconds", "detail", "tested_at"]
+FIELDS = ["id", "combo", "status", "tools", "http", "seconds", "detail", "tested_at"]
 TOTAL, PER_PROVIDER, TIMEOUT = 32, 4, 45  # raise for speed; too high makes false rate_limit results
 HTTP_STATUS = {401: "auth", 403: "auth", 402: "no_credit", 404: "not_found", 408: "timeout", 429: "rate_limit"}
 # Results that remove a model from a non-chat combo. A bad_request there can be our payload, so it stays.
@@ -48,7 +48,11 @@ PATHS = {"embeddings": "/v1/embeddings", "rerank": "/v1/rerank", "speech": "/v1/
          "video": "/v1/videos/generations", "music": "/v1/music/generations"}
 
 
-def payload(model: str, combo: str) -> tuple[str, bytes, str]:
+TOOL = {"type": "function", "function": {"name": "report_ok", "description": "Call this to answer.",
+                                        "parameters": {"type": "object", "properties": {}}}}
+
+
+def payload(model: str, combo: str, tools: bool = False) -> tuple[str, bytes, str]:
     """Return (path, body, content type) for the test request of one combo."""
     if combo == "transcription":
         audio = io.BytesIO()
@@ -67,22 +71,39 @@ def payload(model: str, combo: str) -> tuple[str, bytes, str]:
         path = "/v1/chat/completions"
         body = {"model": model, "messages": [{"role": "user", "content": "Reply with the word OK."}],
                 "max_tokens": 256, "stream": False}
+        if tools:
+            body["messages"][0]["content"] = "Call the function report_ok."
+            body["tools"] = [TOOL]
     return path, json.dumps(body).encode(), "application/json"
 
 
 def probe(url: str, key: str, model: str, combo: str = "light") -> dict:
-    """One blocking request, run in a worker thread."""
-    path, body, kind = payload(model, combo)
+    """Test one model in a worker thread. A chat model is asked to call a tool; `tools` says if it did."""
+    if combo in PATHS:
+        return send_one(url, key, model, combo, False)
+    result = send_one(url, key, model, combo, True)
+    if result["status"] == "bad_request" and re.search("tool|function", result["detail"], re.I):
+        result = {**send_one(url, key, model, combo, False), "tools": "no"}  # it refuses tools: plain chat only
+    return result
+
+
+def send_one(url: str, key: str, model: str, combo: str, tools: bool) -> dict:
+    """One blocking request."""
+    path, body, kind = payload(model, combo, tools)
     headers = {"Authorization": f"Bearer {key}", "Content-Type": kind, "X-OmniRoute-No-Cache": "true"}
     request = urllib.request.Request(url + path, body, headers)
-    code, start = "", time.monotonic()
+    code, start, flag = "", time.monotonic(), ""
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             code = response.status
             if combo == "embeddings":  # the vector size is logged: a combo cannot mix sizes
                 status, detail = "ok", f"dim={len(json.load(response)['data'][0]['embedding'])}"
             else:
-                status, detail = ("ok", "") if combo in PATHS else verdict(json.load(response))
+                reply = json.load(response)
+                status, detail = ("ok", "") if combo in PATHS else verdict(reply)
+                if tools and status == "ok":
+                    message = ((reply.get("choices") or [{}])[0] or {}).get("message") or {}
+                    flag = "yes" if message.get("tool_calls") else "no"
     except urllib.error.HTTPError as error:
         code, detail = error.code, error.read(500).decode(errors="replace")
         trail = (error.headers or {}).get("X-Fallback-Trail", "")  # FreeLLMAPI names the upstream failure here
@@ -106,7 +127,7 @@ def probe(url: str, key: str, model: str, combo: str = "light") -> dict:
         status, detail = "timeout" if isinstance(reason, TimeoutError) else "connection", str(reason)
     except (ValueError, AttributeError, KeyError, IndexError, TypeError) as error:
         status, detail = "bad_response", str(error)
-    return {"id": model, "combo": combo, "status": status, "http": code, "seconds": round(time.monotonic() - start, 1),
+    return {"id": model, "combo": combo, "status": status, "tools": flag, "http": code, "seconds": round(time.monotonic() - start, 1),
             "detail": " ".join(detail.split())[:200], "tested_at": datetime.now().isoformat(timespec="seconds")}
 
 
@@ -116,6 +137,7 @@ async def run(url: str, key: str, models: list[str], out: Path, send=probe, grou
     total = asyncio.Semaphore(TOTAL)
     providers: dict[str, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(PER_PROVIDER))
     counts: Counter = Counter()
+    tools: Counter = Counter()
 
     with ThreadPoolExecutor(TOTAL) as pool, out.open("w", newline="", encoding="utf-8-sig") as file:
         async def attempt(model: str) -> dict:
@@ -136,5 +158,8 @@ async def run(url: str, key: str, models: list[str], out: Path, send=probe, grou
             writer.writerow(result)
             file.flush()
             counts[result["status"]] += 1
+            tools[result["tools"]] += bool(result["tools"])
             print(f"[{done}/{len(models)}] {result['status']:<12} {result['id']}")
+    if tools:
+        print("tool calls (chat models that answered):", {"called": tools["yes"], "not called": tools["no"]})
     return counts
