@@ -6,7 +6,8 @@ push   creates or updates one combo per name in the `combo` column (row order = 
        When a test log exists, chat combos keep only the models whose result is ok,
        and other combos lose the models that tested dead.
 score  scores each source from the test log into _omniroute_sources.csv; a full `test` runs it itself.
-weekly pull, test (with score), push. pull rewrites the CSV, so hand edits to it are lost.
+weekly pull, test, then ask to push the combos, then ask to score the sources.
+       pull rewrites the CSV, so hand edits to it are lost.
 check  runs the offline self-check.
 
 Credentials: OMNIROUTE_API_KEY in the environment or in .env.client (not .env, which Docker passes
@@ -177,7 +178,7 @@ def read_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(file))
 
 
-def test(limit: str = "") -> None:
+def test(limit: str = "", then_score: bool = True) -> None:
     """Test the models that sit in a combo."""
     combo_of = {r["id"]: r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()}
     skip = sources.not_due(source_state(), date.today())
@@ -199,7 +200,7 @@ def test(limit: str = "") -> None:
         return free.verdict(row["id"], row["status"], lists.get(PRICE_URLS.get(prefix), {}).get(name, ""))
 
     print("free:", free.annotate(TEST_PATH, judge))
-    if not limit:  # a trial run is too small to judge a source
+    if then_score and not limit:  # a trial run is too small to judge a source
         score()
 
 
@@ -263,7 +264,7 @@ def working_only(rows: list[dict], results: list[dict], off: set[str] = frozense
     return sorted(kept, key=lambda r: (-int(r["score"]), seconds[r["id"]]) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
 
-def push() -> None:
+def push(ask: bool = True) -> None:
     rows = read_csv(CSV_PATH)
     if TEST_PATH.exists():
         kept = working_only(rows, read_csv(TEST_PATH), sources.disabled(source_state()))
@@ -284,7 +285,7 @@ def push() -> None:
     for name in COMBOS:
         if name in groups:
             print(f"{PREFIX}{name}: {len(groups[name])} models, {'update' if PREFIX + name in existing else 'create'}")
-    if not groups or input("Apply? [y/N] ").lower() != "y":
+    if not groups or ask and not confirm("Apply?"):
         print("Nothing changed.")
         return
     for name, models in groups.items():
@@ -300,11 +301,18 @@ def push() -> None:
             print(f"{full}: FAILED {error}")
 
 
+def confirm(question: str) -> bool:
+    return input(f"{question} [y/N] ").strip().lower() == "y"
+
+
 def weekly() -> None:
-    os.environ["OMNIROUTE_API_KEY"] = token()  # ask once for all three steps
+    os.environ["OMNIROUTE_API_KEY"] = token()  # ask once for all steps
     pull()
-    test()
-    push()
+    test(then_score=False)
+    if confirm("Apply the results (push the working models into the combos)?"):
+        push(ask=False)
+    if confirm("Score the sources from this test?"):
+        score()
 
 
 def check() -> None:
