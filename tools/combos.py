@@ -6,7 +6,8 @@ push   creates or updates one combo per name in the `combo` column (row order = 
        When a test log exists, chat combos keep only the models whose result is ok,
        and other combos lose the models that tested dead.
 score  scores each source from the test log into _omniroute_sources.csv; a full `test` runs it itself.
-weekly pull, test, then ask to push the combos, then ask to score the sources.
+refresh asks every active connection to import its current model list.
+weekly refresh, pull, test (known paid models are not sent anything), then ask to push the combos, then ask to score the sources.
        pull rewrites the CSV, so hand edits to it are lost.
 check  runs the offline self-check.
 
@@ -23,6 +24,7 @@ import re
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import urllib.error
 import urllib.parse
@@ -178,6 +180,32 @@ def read_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(file))
 
 
+def refresh() -> None:
+    """Import each active connection's model list; its own free-only setting still applies."""
+    key = token()
+    active = [c for c in call("GET", "/api/providers", key)["connections"] if c.get("isActive")]
+
+    def sync(connection: dict) -> str:
+        try:
+            call("POST", f"/api/providers/{connection['id']}/sync-models?mode=import", key)
+            return ""
+        except (OSError, RuntimeError, ValueError) as error:
+            return f"{connection.get('provider')}: {str(error)[-120:]}"
+
+    print(f"importing model lists from {len(active)} connections")
+    with ThreadPoolExecutor(4) as pool:
+        failed = [f for f in pool.map(sync, active) if f]
+    for line in failed:
+        print("could not import", line)
+    print(f"{len(active) - len(failed)} of {len(active)} connections imported")
+
+
+def price_of(lists: dict, model_id: str) -> str:
+    """The published price verdict for a `provider/model` id, "" when unknown."""
+    prefix, _, name = model_id.partition("/")
+    return lists.get(PRICE_URLS.get(prefix), {}).get(name, "")
+
+
 def test(limit: str = "", then_score: bool = True) -> None:
     """Test the models that sit in a combo."""
     combo_of = {r["id"]: r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()}
@@ -187,19 +215,22 @@ def test(limit: str = "", then_score: bool = True) -> None:
         print(f"not testing {len(skip)} disabled sources until their monthly check")
     if limit:
         models = models[:int(limit)]
+    lists = free.price_lists(sorted(set(PRICE_URLS.values())))
+    paid = [m for m in models if price_of(lists, m) == "no"]
+    models = [m for m in models if m not in set(paid)]
+    if paid:
+        print(f"not testing {len(paid)} paid models")
     key = token()
     all_combos(key)  # fail early on a wrong key or a server that is down
     print(f"testing {len(models)} models, this can take hours for the full list")
     send = lambda url, key, model: model_test.probe(url, key, model, combo_of[model])
     counts = asyncio.run(model_test.run(URL, key, models, TEST_PATH, send))
     print(dict(counts), "| log:", TEST_PATH)
-    lists = free.price_lists(sorted(set(PRICE_URLS.values())))
-
-    def judge(row: dict) -> str:
-        prefix, _, name = row["id"].partition("/")
-        return free.verdict(row["id"], row["status"], lists.get(PRICE_URLS.get(prefix), {}).get(name, ""))
-
-    print("free:", free.annotate(TEST_PATH, judge))
+    with TEST_PATH.open("a", newline="", encoding="utf-8") as file:  # logged so push can leave them out
+        writer = csv.DictWriter(file, model_test.FIELDS, restval="")
+        writer.writerows({"id": m, "combo": combo_of[m], "status": "paid", "tested_at": date.today().isoformat()}
+                         for m in paid)
+    print("free:", free.annotate(TEST_PATH, lambda r: free.verdict(r["id"], r["status"], price_of(lists, r["id"]))))
     if then_score and not limit:  # a trial run is too small to judge a source
         score()
 
@@ -221,7 +252,7 @@ def usage(key: str) -> dict[str, int]:
 
 def score() -> None:
     # Only chat results judge a source; a log without the combo column is all chat.
-    results = [r for r in read_csv(TEST_PATH) if r.get("combo", "light") in CHAT_COMBOS]
+    results = [r for r in read_csv(TEST_PATH) if r.get("combo", "light") in CHAT_COMBOS and r["status"] != "paid"]
     key = token()
     try:
         uses = usage(key)
@@ -319,6 +350,7 @@ def confirm(question: str) -> bool:
 
 def weekly() -> None:
     os.environ["OMNIROUTE_API_KEY"] = token()  # ask once for all steps
+    refresh()
     pull()
     test(then_score=False)
     if confirm("Apply the results (push the working models into the combos)?"):
@@ -391,10 +423,10 @@ def check() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"pull": pull, "test": test, "score": score, "push": push, "weekly": weekly, "check": check}
+    commands = {"refresh": refresh, "pull": pull, "test": test, "score": score, "push": push, "weekly": weekly, "check": check}
     command = commands.get(sys.argv[1] if len(sys.argv) > 1 else "")
     if command is None:
-        sys.exit("usage: combos.py pull|test [N]|score|push|weekly|check")
+        sys.exit("usage: combos.py refresh|pull|test [N]|score|push|weekly|check")
     try:
         command(*sys.argv[2:3])
     except (OSError, RuntimeError, ValueError, KeyError) as error:
