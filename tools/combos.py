@@ -54,12 +54,11 @@ EMBED_DIM = 1024
 PREFIX = "combo/"  # saved combo names are PREFIX + the short name used in the CSV
 STRATEGY = "round-robin"
 CHAT_STRATEGY = "priority"  # best model first, the next one only when it fails
-COMBOS = ["light", "standard", "heavy", "extreme", "chats", "video", "embeddings", "rerank", "image",
-          "transcription", "speech", "music"]
+COMBOS = ["light", "standard", "heavy", "extreme", "chats", "video", "embeddings", "image", "music"]
+# The server rejects a combo name on these endpoints, so none is built; a CSV row that names one is skipped.
+NO_COMBO = {"rerank", "transcription", "speech"}
 KINDS = ["chat", "audio", "embedding", "rerank", "image", "video", "music"]  # moderation gets no combo
-KIND_COMBO = {"embedding": "embeddings", "rerank": "rerank", "image": "image", "video": "video", "music": "music"}
-TRANSCRIBE = re.compile(r"whisper|transcri|stt|speech-to-text|scribe|asr|parakeet|canary|moonshine|listen|voxtral|speechmatics|nova-|chirp")
-SPEAK = re.compile(r"tts|text-to-speech|speech|voice|eleven|kokoro|orpheus|bark|piper|kitten|aura|sonic|chatterbox|fastpitch|tacotron")
+KIND_COMBO = {"embedding": "embeddings", "image": "image", "video": "video", "music": "music"}
 # Gateways list many media models as chat; route them by name.
 IMAGE_NAME = re.compile(r"flux|diffusion|sdxl|stable-image|midjourney|dall-e|gpt-image|imagen|juggernaut|seedream|nano-banana|recraft|ideogram|hidream|qwen-image|image-(edit|gen)")
 VIDEO_NAME = re.compile(r"wan-?2|veo-?\d|sora|kling|seedance|hailuo|runway|omnihuman|pika|ltx-video|video")
@@ -77,25 +76,15 @@ def chat_combo(score: int) -> str:
     return "extreme" if score >= 90 else "heavy" if score >= 78 else "standard" if score >= 55 else "light"
 
 
-def audio_combo(model_id: str) -> str:
-    """Transcription or speech by name; blank when the name does not say, so the user decides."""
-    name = model_id.lower()
-    if TRANSCRIBE.search(name):
-        return "transcription"
-    return "speech" if SPEAK.search(name) else ""
-
-
 def classify(kind: str, model_id: str) -> tuple[str, int]:
     """Return (combo, score) for one catalog row."""
     score = tiers.intel(model_id.lower())[0]
     if kind == "chat":
         name = model_id.lower()
-        for rx, combo in ((IMAGE_NAME, "image"), (VIDEO_NAME, "video"), (RERANK_NAME, "rerank"), (EMBED_NAME, "embeddings")):
+        for rx, combo in ((IMAGE_NAME, "image"), (VIDEO_NAME, "video"), (RERANK_NAME, ""), (EMBED_NAME, "embeddings")):
             if rx.search(name):
                 return combo, score
         return chat_combo(score), score
-    if kind == "audio":
-        return audio_combo(model_id), score
     return KIND_COMBO.get(kind, ""), score
 
 
@@ -167,7 +156,7 @@ def plan(rows: list[dict]) -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {}
     for row in rows:
         name = row["combo"].strip()
-        if not name:
+        if not name or name in NO_COMBO:
             continue
         if name not in COMBOS:
             raise ValueError(f"unknown combo {name!r} for {row['id']}; use one of {COMBOS}")
@@ -342,7 +331,7 @@ def push(ask: bool = True) -> None:
     else:
         print("no test log, pushing the CSV unfiltered")
     groups = plan(rows)
-    for name in sorted({r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()} - groups.keys()):
+    for name in sorted({r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()} - groups.keys() - NO_COMBO):
         print(f"warning: no working model for {PREFIX}{name}; the server keeps its old list")
     existing = {c["name"]: c["id"] for c in saved}
     listed = {m["id"] for kind in KINDS
@@ -438,12 +427,11 @@ def check() -> None:
     assert chat_combo(98) == "extreme" and chat_combo(80) == "heavy" and chat_combo(60) == "standard"
     assert chat_combo(40) == "light" and chat_combo(22) == ""
     assert classify("chat", "typhoon/typhoon-ocr-v1.5")[0] == ""
-    assert audio_combo("openai/whisper-large-v3") == "transcription"
-    assert audio_combo("elevenlabs/eleven-multilingual-tts") == "speech" and audio_combo("x/foo") == ""
     assert classify("chat", "naga-ac/rundiffusion/juggernaut-flux-lightning")[0] == "image"
     assert classify("chat", "x/wan-2.2-a14b-turbo")[0] == "video"
     assert classify("embedding", "jina-ai/jina-embeddings-v5")[0] == "embeddings"
-    assert classify("rerank", "jina-ai/jina-reranker-v3.5")[0] == "rerank"
+    assert classify("rerank", "jina-ai/jina-reranker-v3.5")[0] == "" == classify("audio", "openai/whisper-large-v3")[0]
+    assert plan([{"id": "old", "combo": "speech"}]) == {}
     rows = [{"id": "a", "combo": "light"}, {"id": "b", "combo": ""}, {"id": "c", "combo": "light"}]
     assert plan(rows) == {"light": ["a", "c"]}
     try:

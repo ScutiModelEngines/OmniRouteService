@@ -4,12 +4,12 @@ OmniRoute is a self-hosted router that puts many LLM providers behind one OpenAI
 
 ## Build model combos
 
-Combos `combo/light`, `combo/standard`, `combo/heavy`, `combo/extreme`, `combo/chats`, `combo/video`, `combo/embeddings`, `combo/rerank`, `combo/image`, `combo/transcription`, `combo/speech` and `combo/music` (strategy `priority` for the chat combos `light` to `chats`, `round-robin` for the rest) are built from the live model list.
+Combos `combo/light`, `combo/standard`, `combo/heavy`, `combo/extreme`, `combo/chats`, `combo/video`, `combo/embeddings`, `combo/image` and `combo/music` (strategy `priority` for the chat combos `light` to `chats`, `round-robin` for the rest) are built from the live model list. Rerank, transcription and speech models get no combo, because the server rejects a combo name on those endpoints; call one directly.
 
 1. In the dashboard create an API key with the `manage` scope, and save it as `OMNIROUTE_API_KEY=...` in `.env.client` (this file is not passed into the container, unlike `.env`).
 2. Run `run.bat` and choose **2** for the weekly run (below).
 
-To build the combos by hand instead: `uv run --no-project tools\combos.py pull` writes `_omniroute_models.csv`, one row per model, with a proposed `combo`. Chat models are tiered by name and size; a blank `combo` means no combo. Edit the file (row order inside a combo is the order of the list, the `combo/` prefix is added on push, fix blank audio rows), then `uv run --no-project tools\combos.py push`.
+To build the combos by hand instead: `uv run --no-project tools\combos.py pull` writes `_omniroute_models.csv`, one row per model, with a proposed `combo`. Chat models are tiered by name and size; a blank `combo` means no combo. Edit the file (row order inside a combo is the order of the list, the `combo/` prefix is added on push), then `uv run --no-project tools\combos.py push`.
 
 The test also asks each chat model to call a tool (`tools` column of the log). `light`, `standard`, `heavy` and `extreme` then take only working models that did (a model already in a chat combo stays unless it is dead, paid or from a disabled source, so a rate limit or timeout does not remove it); a model that answered without calling it, or refuses tools, goes to `combo/chats`, for plain conversation. One reply can be luck either way, so a tool model that skipped the call once lands in `chats` until the next test. A log with no tool data (from before this test) leaves the tiers as they were.
 
@@ -19,7 +19,7 @@ Run `run.bat` and choose **2** (or `run.bat weekly`). It asks every active conne
 
 Working chat models are pushed highest score first, then fastest. This replaces the row order of the CSV for those combos.
 
-The test sends real requests, so it uses provider quota. The weekly run rewrites `_omniroute_models.csv`, so it drops hand edits. Embedding, rerank, speech and transcription models also get a real request. Image, video and music generation costs money, so those only get a request without a prompt, which finds models the server rejects as invalid and nothing else. Outside the chat combos a model is removed only when it is clearly dead (`not_found`, `invalid`, `auth`, `no_credit`, `server_error`, `connection`).
+The test sends real requests, so it uses provider quota. The weekly run rewrites `_omniroute_models.csv`, so it drops hand edits. Embedding models also get a real request. Image, video and music generation costs money, so those only get a request without a prompt, which finds models the server rejects as invalid and nothing else. Outside the chat combos a model is removed only when it is clearly dead (`not_found`, `invalid`, `auth`, `no_credit`, `server_error`, `connection`).
 
 ### Source reliability
 
