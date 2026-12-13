@@ -15,7 +15,7 @@ The test also asks each chat model to call a tool (`tools` column of the log). `
 
 ### Weekly benchmark and adjustments
 
-Run `run.bat` and choose **2** (or `run.bat weekly`). It asks every active connection to import its current model list (each keeps its own free-only setting), pulls the list and tests each combo model that is not known to be paid, then asks **Apply the results?** (push only the models that answered) and **Score the sources?** (update the source scores from this test). `_omniroute_tests.csv` holds one row per model: `ok`, `auth`, `no_credit`, `not_found`, `rate_limit`, `timeout`, `server_error`, `connection`, `bad_request`, `bad_response`, `empty` or `error`.
+Run `run.bat` and choose **2** (or `run.bat weekly`). It asks every active connection to import its current model list (each keeps its own free-only setting), pulls the list and tests each combo model that is not known to be paid, then asks **Apply the results?** (push only the models that answered; a combo with none keeps its old list, minus names the server no longer lists) and **Score the sources?** (update the source scores from this test). `_omniroute_tests.csv` holds one row per model: `ok`, `auth`, `no_credit`, `not_found`, `rate_limit`, `timeout`, `server_error`, `connection`, `bad_request`, `bad_response`, `empty` or `error`.
 
 Working chat models are pushed highest score first, then fastest. This replaces the row order of the CSV for those combos.
 

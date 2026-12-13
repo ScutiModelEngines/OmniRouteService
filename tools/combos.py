@@ -304,12 +304,36 @@ def working_only(rows: list[dict], results: list[dict], off: set[str] = frozense
     return sorted(kept, key=lambda r: (-int(r["score"]), seconds.get(r["id"], float("inf"))) if r["combo"].strip() in CHAT_COMBOS else (0, 0))
 
 
+def members(combo: dict) -> list[str]:
+    return [m if isinstance(m, str) else m["model"] for m in combo.get("models", [])]
+
+
+def prune(groups: dict[str, list[str]], saved: list[dict], listed: set[str]) -> list[str]:
+    """For a combo with no working model, keep its old list minus the names the server no longer lists.
+
+    Adds those lists to `groups` and returns the warnings to print.
+    """
+    notes = []
+    for combo in saved:
+        name = combo["name"].removeprefix(PREFIX)
+        if not combo["name"].startswith(PREFIX) or name not in COMBOS or name in groups:
+            continue
+        old = members(combo)
+        left = [m for m in old if m in listed]
+        if left and left != old:
+            groups[name] = left
+            notes.append(f"{combo['name']}: removing {len(old) - len(left)} models the server no longer lists")
+        elif old and not left:  # an empty combo would fail just the same
+            notes.append(f"warning: the server lists none of {combo['name']}'s models any more; fix it by hand")
+    return notes
+
+
 def push(ask: bool = True) -> None:
     rows = read_csv(CSV_PATH)
     key = token()
     saved = all_combos(key)
     if TEST_PATH.exists():
-        current = {c["name"].removeprefix(PREFIX): {m if isinstance(m, str) else m["model"] for m in c.get("models", [])}
+        current = {c["name"].removeprefix(PREFIX): set(members(c))
                    for c in saved if c["name"].removeprefix(PREFIX) in CHAT_COMBOS}
         kept = working_only(rows, read_csv(TEST_PATH), sources.disabled(source_state()), current)
         tested = time.strftime("%Y-%m-%d %H:%M", time.localtime(TEST_PATH.stat().st_mtime))
@@ -321,6 +345,11 @@ def push(ask: bool = True) -> None:
     for name in sorted({r["combo"].strip() for r in read_csv(CSV_PATH) if r["combo"].strip()} - groups.keys()):
         print(f"warning: no working model for {PREFIX}{name}; the server keeps its old list")
     existing = {c["name"]: c["id"] for c in saved}
+    listed = {m["id"] for kind in KINDS
+              for m in call("GET", "/v1/models?" + urllib.parse.urlencode({"kind": kind}), key).get("data", [])}
+    if listed:  # an empty answer means the server is not ready, not that every model is gone
+        for note in prune(groups, saved, listed):
+            print(note)
     if "embeddings" in groups:
         # The server judges by the size in its catalog, which can differ from what the model returns.
         listed = {m["id"]: m.get("dimensions") for m in call("GET", "/v1/models?kind=embedding", key)["data"]}
@@ -376,6 +405,9 @@ def check() -> None:
     assert [r["id"] for r in working_only(pair, log, current={"heavy": {"talker"}})] == ["agent", "talker"]
     log[1]["status"] = "not_found"
     assert [r["id"] for r in working_only(pair, log, current={"heavy": {"talker"}})] == ["agent"]
+    saved = [{"name": PREFIX + n, "models": m} for n, m in (("heavy", ["a", "gone"]), ("light", ["gone"]), ("chats", ["a"]))]
+    groups = {}
+    assert len(prune(groups, saved, {"a"})) == 2 and groups == {"heavy": ["a"]}
     vectors = [{"id": i, "combo": "embeddings", "score": "0"} for i in ("same", "other")]
     sized = [{"id": "same", "status": "ok", "seconds": "1", "detail": f"dim={EMBED_DIM}"},
              {"id": "other", "status": "ok", "seconds": "1", "detail": "dim=7"}]
